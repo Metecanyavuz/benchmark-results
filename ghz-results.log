@@ -1,0 +1,118 @@
+
+[ Ön Kontrol ] gRPC sunucusu test ediliyor: 10.100.100.240:9090
+  gRPC ✓  (10.100.100.240:9090)
+
+╔══════════════════════════════════════════════════════════════════════╗
+║  ghz — True gRPC Multiplexing Karşılaştırması                       ║
+║  gRPC → 10.100.100.240:9090                                           ║
+╠══════════════════════════════════════════════════════════════════════╣
+║  k6 modeli    : N connections, N concurrent (1 stream / bağlantı)   ║
+║  Gerçek model : 1 connection, N concurrent  (N stream / bağlantı)   ║
+║  Prod modeli  : K connections, N concurrent (N/K stream / bağlantı) ║
+╠══════════════════════════════════════════════════════════════════════╣
+║  Her senaryo süresi: 60s                                              ║
+║  Pool boyutu (G4): POOL_VU=10 (k6 S9 ile eşleşir)                   ║
+╚══════════════════════════════════════════════════════════════════════╝
+
+━━━  G1 — GetProduct · 50 concurrent · 60s  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  [k6 modeli: 50 ayrı TCP bağlantısı, sequential istek]
+    g1_k6_model (conns=50, concurrent=50)             avg=12.8ms  p95=28.3ms  p99=39.7ms  rps=3880/s  hata=%0.02
+  [Gerçek HTTP/2 multiplexing: 1 bağlantı, 50 eş zamanlı stream]
+    g1_multiplex (conns=1, concurrent=50)             avg=11.0ms  p95=24.6ms  p99=33.9ms  rps=4484/s  hata=%0.02
+  [Üretim benzeri: 5 bağlantı, 50 concurrent (10 stream/bağlantı)]
+    g1_pool_5 (conns=5, concurrent=50)                avg=11.7ms  p95=28.1ms  p99=38.8ms  rps=4244/s  hata=%0.02
+
+━━━  G2 — ListProducts · 10 concurrent · 60s  ━━━━━━━━━━━━━━━━━━━━━━━━━━
+  [k6 modeli: 10 ayrı bağlantı — HoL mümkün değil (her yanıt kendi TCP'sinde)]
+    g2_k6_model (conns=10, concurrent=10)             avg=1744.0ms  p95=2216.4ms  p99=2507.6ms  rps=6/s  hata=%2.33
+  [Gerçek multiplexing: 1 bağlantı, 10 stream — TCP/flow-control HoL riski]
+    g2_multiplex (conns=1, concurrent=10)             avg=1922.9ms  p95=2362.4ms  p99=2381.6ms  rps=5/s  hata=%3.21
+  [Üretim benzeri: 3 bağlantı, 10 concurrent — risk 1/3'e düşer]
+    g2_pool_3 (conns=3, concurrent=10)                avg=2061.6ms  p95=2625.5ms  p99=10485.7ms  rps=5/s  hata=%4.12
+
+━━━  G5 — Head-of-Line Blocking Testi  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  Soru: 20MB ListProducts akışı VARKEN GetProduct gecikiyor mu?
+  Baseline referans: g1_multiplex (yukarıda) — yük yok, 1 bağlantı, 50 stream
+
+  [Adım 1: Arka plan yükü başlatılıyor — 1 bağlantı × 2 eş zamanlı ListProducts]
+    g5_hol_list_bg (background, 20s)                  başlatıldı (PID=44475)
+  [Adım 2: GetProduct latency ölçülüyor — 20MB baskısı altında]
+    g5_get_under_hol (conns=1, concurrent=50)         avg=16.1ms  p95=37.2ms  p99=55.4ms  rps=3073/s  hata=%0.03
+
+  Yorum:
+    g5_get_under_hol p95 ≈ g1_multiplex p95  → HoL yok; HTTP/2 framing + Netty başarılı
+    g5_get_under_hol p95 >> g1_multiplex p95 → HoL var; üretimde büyük/küçük payload
+                                                karışımında tek bağlantı kullanma
+
+━━━  G4 — GetProduct · 10 connections · yüksek concurrent · 60s  ━━━━━━━━━━━
+  [k6 S9 REST karşılığı: 10 ayrı HTTP/1.1 bağlantı, sıralı]
+    g4_k6_rest_model (conns=10, concurrent=10)        avg=3.0ms  p95=4.1ms  p99=6.4ms  rps=3201/s  hata=%0.01
+  [Gerçek gRPC pool: 10 bağlantı, yüksek eş zamanlı stream]
+    g4_grpc_pool (conns=10, concurrent=100)           avg=23.7ms  p95=66.3ms  p99=95.0ms  rps=4203/s  hata=%0.04
+  [Tek bağlantı referansı: multiplexing üst sınırı]
+    g4_single_conn (conns=1, concurrent=100)          avg=21.5ms  p95=55.0ms  p99=78.2ms  rps=4621/s  hata=%0.03
+
+━━━  G6 — Server Streaming (StreamProducts) · 60s  ━━━━━━━━━━━━━━━━━━━━━━━
+  Soru: Unary ListProducts vs Server Streaming — toplam süre ve RPS farkı nedir?
+  Referans: G2 g2_k6_model ve g2_multiplex (yukarıda)
+
+  [Streaming, k6 modelinde: 10 ayrı bağlantı, 10 concurrent stream]
+    g6_stream_k6 (conns=10, concurrent=10)            avg=1823.4ms  p95=2787.2ms  p99=3039.5ms  rps=5/s  hata=%3.04
+  [Streaming, tek bağlantı: 1 bağlantı, 10 concurrent stream]
+    g6_stream_mux (conns=1, concurrent=10)            avg=1863.1ms  p95=2387.9ms  p99=2702.8ms  rps=5/s  hata=%3.11
+  [Streaming, üretim pool: 3 bağlantı, 10 concurrent]
+    g6_stream_pool (conns=3, concurrent=10)           avg=1834.6ms  p95=4030.9ms  p99=5002.0ms  rps=5/s  hata=%3.06
+
+  Yorum:
+    G6 RPS >> G2 RPS  → Streaming belirgin avantaj sağlıyor
+    G6 RPS ≈  G2 RPS  → Darboğaz serialization CPU, framing değil
+
+━━━  G7 — gRPC Cache (ListProductsCachedGrpc) · 60s  ━━━━━━━━━━━━━━━━━━━━━
+  Karşılaştırma: k6 S5 (REST JSON cache) vs S6 (REST Proto cache) vs G7 (gRPC cache)
+  gRPC cache path: Redis Proto bytes → single parseFrom → onNext()
+
+  [k6 modeli: 10 bağlantı, 10 concurrent]
+    g7_grpc_cache_k6 (conns=10, concurrent=10)        avg=1796.2ms  p95=4317.8ms  p99=6332.9ms  rps=6/s  hata=%3.59
+  [Multiplexing: 1 bağlantı, 10 concurrent]
+    g7_grpc_cache_mux (conns=1, concurrent=10)        avg=1435.2ms  p95=2097.7ms  p99=2631.5ms  rps=7/s  hata=%2.39
+
+━━━  G3 — ListProducts · 30 concurrent · 60s  [Stres — en sonda]  ━━━━━━━━━
+  [k6 modeli: 30 ayrı bağlantı]
+    g3_k6_model (conns=30, concurrent=30)             avg=19565.2ms  p95=0.0ms  p99=0.0ms  rps=2/s  hata=%100.00
+  [Gerçek multiplexing: 1 bağlantı, 30 stream]
+    g3_multiplex (conns=1, concurrent=30)             avg=14514.9ms  p95=0.0ms  p99=0.0ms  rps=2/s  hata=%100.00
+  [Üretim benzeri: 5 bağlantı, 30 concurrent (6 stream/bağlantı)]
+    g3_pool_5 (conns=5, concurrent=30)                avg=14998.9ms  p95=0.0ms  p99=0.0ms  rps=2/s  hata=%100.00
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  Ham JSON sonuçlar: /root/benchmark/ghz-results/
+
+  k6 ↔ ghz karşılaştırma rehberi:
+    k6 S7  (REST MaxTP)    ↔  G1 g1_multiplex   → Adil REST vs gRPC throughput
+    k6 S9  (REST Pool)     ↔  G4 g4_grpc_pool   → Pool boyutunda adil karşılaştırma
+    k6 S2  (büyük payload) ↔  G2 + G5 HoL       → Multiplexing + HoL analizi
+    k6 S2  (unary)         ↔  G6 (streaming)    → Unary vs Server Streaming
+    k6 S5/S6 (REST cache)  ↔  G7 (gRPC cache)   → Serializasyon maliyet karşılaştırması
+
+  G2 — Büyük payload multiplexing yorumu:
+    g2_k6_model << g2_multiplex → HoL: TCP/flow-control bağlantıyı boğuyor
+    g2_k6_model ≈  g2_multiplex → Darboğaz bağlantı sayısı değil, serialization
+    g2_k6_model >> g2_multiplex → Multiplexing kazanıyor (bağlantı kurma pahalıydı)
+
+  G5 — Head-of-Line Blocking yorumu:
+    g5 p95 ≈ g1_multiplex p95  → HoL yok; HTTP/2 frame interleaving + Netty başarılı
+    g5 p95 >> g1_multiplex p95 → HoL var; büyük+küçük payload mix'i için:
+                                  pool_5 / pool_10 gibi çok-bağlantılı model kullan
+
+  G6 — Server Streaming yorumu:
+    G6 RPS >> G2 RPS  → Streaming belirgin avantaj; büyük liste için StreamProducts kullan
+    G6 RPS ≈  G2 RPS  → Darboğaz CPU serialization; framing overhead kayda değer değil
+
+  G7 — gRPC Cache yorumu:
+    G7 p95 < k6-S6 p95  → gRPC cache path daha hızlı (single deserialization avantajı)
+    G7 p95 ≈ k6-S6 p95  → Darboğaz Redis RTT veya CPU; serializasyon tipi önemsiz
+
+  G1/G2/G3 — Multiplexing yorumu:
+    k6_model ≈ multiplex  → Multiplexing fark yaratmıyor (darboğaz ağ/serialization)
+    k6_model > multiplex  → Daha az bağlantıyla daha yüksek verim; HTTP/2 avantajı
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
